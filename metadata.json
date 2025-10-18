@@ -1,0 +1,7 @@
+{
+  "name": "Scene Creator",
+  "description": "An application to redesign furniture settings. Upload a photo of a piece of furniture, describe a new environment, and let AI generate a new image placing the furniture in that scene.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
