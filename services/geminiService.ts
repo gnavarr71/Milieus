@@ -25,7 +25,7 @@ export async function generateImageFromPrompt(
       },
     ];
 
-    let instruction = 'The user prompt may be in English, German, or Spanish. Interpret it accurately to generate the scene. ';
+    let instruction = 'The user prompt may be in English, German, or Spanish. Interpret it accurately to generate the scene. The final output image must have a 1:1 aspect ratio. ';
 
     if (referenceImage) {
       parts.push({
@@ -36,19 +36,34 @@ export async function generateImageFromPrompt(
       });
       
       if (isVariantGeneration) {
-        // Specific instruction for replacing furniture in an existing scene.
-        instruction += `The user wants to replace the furniture in a scene. The first image provided is the NEW piece of furniture. The second image is the existing scene which CONTAINS the OLD furniture. Your task is to replace the old furniture in the second image with the new furniture from the first image, ensuring the new furniture's structure, materials, and appearance are perfectly preserved. The new furniture should be placed in the exact same position, with the same perspective and lighting as the old furniture. The rest of the scene from the second image must remain completely unchanged. The final image should be photorealistic.`;
+        instruction += `TASK: Replace furniture in a scene.
+You are given two images and an optional text description.
+- The FIRST image contains the NEW furniture to be placed.
+- The SECOND image is the existing scene which contains the OLD furniture.
+- The text prompt, if provided, describes the original scene.
+
+Your goal is to replace the OLD furniture in the SECOND image with the NEW furniture from the FIRST image, while keeping the rest of the scene IDENTICAL.
+
+Follow these instructions with extreme precision:
+1.  **Preserve the Scene:** The background, lighting, camera angle, and all other objects in the SECOND image must remain COMPLETELY UNCHANGED in the final output. This is the most important rule.
+2.  **Identify and Replace:** Identify the main piece of furniture in the SECOND image (the OLD furniture). Remove it, and place the NEW furniture from the FIRST image in the exact same position, scale, and perspective.
+3.  **Integrate Seamlessly:** The lighting and shadows on the NEW furniture must be adjusted to perfectly match the lighting of the scene in the SECOND image, making it look photorealistic.
+4.  **Maintain Furniture Integrity:** The NEW furniture's appearance, color, texture, proportions, and construction details from the FIRST image must be preserved perfectly. DO NOT distort, stretch, or alter its measurements.`;
+
+        if (textPrompt) {
+          instruction += `\nFor context, the original scene was described as: "${textPrompt}". Use this description to help you understand the scene you must preserve from the SECOND image.`;
+        }
       } else {
         // General instruction for using a reference image for style.
-        instruction += `Using the second image as a reference for the environment, style, and lighting, place the furniture from the first image into that scene. It is critical to maintain the furniture's original structure, construction details, materials, and perspective as accurately as possible. Do not alter the furniture itself. The final image should be photorealistic.`;
+        instruction += `Using the second image as a reference for the environment, style, and lighting, place the furniture from the first image into that scene. **CRITICAL:** It is imperative to maintain the furniture's original structure, construction details, materials, proportions, measurements, and perspective with absolute accuracy. DO NOT alter, distort, or stretch the furniture itself. The final image must be a photorealistic and precise representation of the product in the new setting.`;
       }
     } else {
       // Instruction for when there is only a text prompt
-      instruction += `Place the furniture from the provided image into a new scene described as follows: "${textPrompt}". It is critical to maintain the original furniture's structure, construction details, materials, lighting, and perspective as accurately as possible. Do not alter the furniture itself. The final image should be photorealistic.`;
+      instruction += `Place the furniture from the provided image into a new scene described as follows: "${textPrompt}". **CRITICAL:** It is imperative to maintain the original furniture's structure, construction details, materials, proportions, measurements, and perspective with absolute accuracy. DO NOT alter, distort, or stretch the furniture itself. The lighting on the furniture should match the new scene. The final image must be a photorealistic and precise representation of the product in the new setting.`;
     }
     
     // Add user's text prompt if it exists and there's a reference image, to refine the result.
-    if (textPrompt && referenceImage) {
+    if (textPrompt && referenceImage && !isVariantGeneration) {
         instruction += ` Pay attention to the following user instructions for modifications or additions: "${textPrompt}".`;
     }
 
@@ -63,13 +78,28 @@ export async function generateImageFromPrompt(
       },
     });
 
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
+    if (!response.candidates || response.candidates.length === 0) {
+      const blockReason = response.promptFeedback?.blockReason;
+      if (blockReason) {
+        throw new Error(`Request was blocked: ${blockReason}. Please adjust your prompt or image.`);
+      }
+      throw new Error("API returned an empty response. This might be due to a safety block or an internal error.");
+    }
+    
+    const candidate = response.candidates[0];
+
+    for (const part of candidate.content?.parts || []) {
       if (part.inlineData) {
         const base64ImageBytes: string = part.inlineData.data;
         return `data:${part.inlineData.mimeType};base64,${base64ImageBytes}`;
       }
     }
     
+    const textResponse = response.text?.trim();
+    if (textResponse) {
+      throw new Error(`API returned text instead of an image: "${textResponse}"`);
+    }
+
     throw new Error("No image data found in the API response.");
 
   } catch (error) {
@@ -85,8 +115,14 @@ export async function upscaleImage(
   mimeType: string
 ): Promise<string> {
   try {
-    // A more forceful and direct prompt for the 2x upscaling task.
-    const instruction = `Your task is to upscale the provided image by a factor of 2 (2x). The output resolution must be exactly double the original. For example, a 1024x1024 image must be upscaled to 2048x2048. It is critical that you do not change the content, composition, colors, or style of the original image. Your sole function is to increase the resolution while enhancing the existing details to be sharp and clear at the new, higher resolution. Do not add, remove, or alter any elements.`;
+    const instruction = `**CRITICAL TASK:** UPSCALE IMAGE 2X.
+**INPUT:** Provided image (assume 1024x1024).
+**OUTPUT REQUIREMENTS:**
+1. **RESOLUTION:** 2048x2048 pixels. This is a strict requirement.
+2. **CONTENT:** Identical to the input image. DO NOT add, remove, or modify any objects, characters, or scenery.
+3. **STYLE & COLOR:** Identical to the input image. Preserve all colors, lighting, shadows, and overall aesthetic.
+4. **DETAIL ENHANCEMENT:** Increase detail and sharpness so the image is crisp at 2048x2048. Do not introduce new textures; enhance existing ones.
+**ACTION:** Generate the upscaled image.`;
 
     const parts = [
       {
@@ -106,11 +142,25 @@ export async function upscaleImage(
       },
     });
 
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
+    if (!response.candidates || response.candidates.length === 0) {
+      const blockReason = response.promptFeedback?.blockReason;
+      if (blockReason) {
+        throw new Error(`Upscaling was blocked: ${blockReason}. Please try a different image.`);
+      }
+      throw new Error("API returned an empty response during upscaling.");
+    }
+
+    const candidate = response.candidates[0];
+    for (const part of candidate.content?.parts || []) {
       if (part.inlineData) {
         const base64ImageBytes: string = part.inlineData.data;
         return `data:${part.inlineData.mimeType};base64,${base64ImageBytes}`;
       }
+    }
+    
+    const textResponse = response.text?.trim();
+    if (textResponse) {
+      throw new Error(`API returned text instead of an upscaled image: "${textResponse}"`);
     }
     
     throw new Error("No upscaled image data found in the API response.");
@@ -127,7 +177,7 @@ export async function modifyImage(
   modificationPrompt: string,
 ): Promise<string> {
   try {
-    const instruction = `The user's request for changes may be in English, German, or Spanish. Please interpret it accurately. Given the provided image, apply the following changes as described: "${modificationPrompt}". It is critical to preserve the overall composition, style, and original furniture of the image. When making modifications, ensure the furniture's core structure, construction, and materials remain completely unchanged, even when adding decorative elements. Implement the requested modifications accurately. For example, if asked to "add a vase on the table", add the vase without altering the table itself.`;
+    const instruction = `The user's request for changes may be in English, German, or Spanish. Please interpret it accurately. Given the provided image, apply the following changes as described: "${modificationPrompt}". **CRITICAL:** Preserve the overall composition, style, and original furniture of the image. When making modifications, ensure the furniture's core structure, construction details, materials, and measurements remain completely unchanged. DO NOT distort the furniture. For example, if asked to "add a vase on the table", add the vase without altering the table itself. Implement the requested modifications accurately. The final output image must maintain the original 1:1 aspect ratio.`;
 
     const parts = [
       {
@@ -147,13 +197,27 @@ export async function modifyImage(
       },
     });
 
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
+    if (!response.candidates || response.candidates.length === 0) {
+      const blockReason = response.promptFeedback?.blockReason;
+      if (blockReason) {
+        throw new Error(`Modification was blocked: ${blockReason}. Please adjust your prompt.`);
+      }
+      throw new Error("API returned an empty response during modification.");
+    }
+    
+    const candidate = response.candidates[0];
+    for (const part of candidate.content?.parts || []) {
       if (part.inlineData) {
         const base64ImageBytes: string = part.inlineData.data;
         return `data:${part.inlineData.mimeType};base64,${base64ImageBytes}`;
       }
     }
     
+    const textResponse = response.text?.trim();
+    if (textResponse) {
+      throw new Error(`API returned text instead of a modified image: "${textResponse}"`);
+    }
+
     throw new Error("No modified image data found in the API response.");
 
   } catch (error) {
@@ -163,24 +227,44 @@ export async function modifyImage(
 }
 
 
-export async function adjustImageLighting(
+export async function adjustImageLevels(
   base64ImageData: string,
   mimeType: string,
-  lightingLevel: number,
+  shadowsLevel: number,
+  highlightsLevel: number
 ): Promise<string> {
   try {
-    let description = "as is";
-    if (lightingLevel > 35) {
-      description = "significantly brighter";
-    } else if (lightingLevel > 10) {
-      description = "brighter";
-    } else if (lightingLevel < -35) {
-      description = "significantly darker";
-    } else if (lightingLevel < -10) {
-      description = "darker";
+    const getLevelDescription = (level: number): string => {
+      const absLevel = Math.abs(level);
+      let intensity = "";
+      if (absLevel > 35) {
+        intensity = "significantly ";
+      } else if (absLevel > 10) {
+        intensity = "moderately ";
+      }
+      
+      const direction = level > 0 ? 'brighter' : 'darker';
+      return `${intensity}${direction}`;
+    }
+
+    const instructions: string[] = [];
+
+    if (shadowsLevel !== 0) {
+      instructions.push(`make the shadows ${getLevelDescription(shadowsLevel)}`);
+    }
+
+    if (highlightsLevel !== 0) {
+      instructions.push(`make the highlights ${getLevelDescription(highlightsLevel)}`);
+    }
+
+    if (instructions.length === 0) {
+        // This case should be prevented by a disabled button in the UI
+        throw new Error("No lighting adjustments were requested.");
     }
     
-    const instruction = `Your task is to adjust the lighting of the provided image to be ${description}. Do not alter the content, composition, colors, or style in any other way. Only modify the overall brightness, shadows, and highlights to match the request, ensuring the result looks natural and photorealistic.`;
+    const adjustmentDescription = instructions.join(' and ');
+    
+    const instruction = `Your task is to adjust the lighting of the provided image to ${adjustmentDescription}. Do not alter the content, composition, colors, or style in any other way. Only modify the shadows and highlights to match the request, ensuring the result looks natural and photorealistic. The final output image must maintain the original 1:1 aspect ratio.`;
 
     const parts = [
       {
@@ -200,13 +284,27 @@ export async function adjustImageLighting(
       },
     });
 
-    for (const part of response.candidates?.[0]?.content?.parts || []) {
+    if (!response.candidates || response.candidates.length === 0) {
+      const blockReason = response.promptFeedback?.blockReason;
+      if (blockReason) {
+        throw new Error(`Adjustment was blocked: ${blockReason}.`);
+      }
+      throw new Error("API returned an empty response during lighting adjustment.");
+    }
+    
+    const candidate = response.candidates[0];
+    for (const part of candidate.content?.parts || []) {
       if (part.inlineData) {
         const base64ImageBytes: string = part.inlineData.data;
         return `data:${part.inlineData.mimeType};base64,${base64ImageBytes}`;
       }
     }
     
+    const textResponse = response.text?.trim();
+    if (textResponse) {
+      throw new Error(`API returned text instead of an adjusted image: "${textResponse}"`);
+    }
+
     throw new Error("No lighting-adjusted image data found in the API response.");
 
   } catch (error) {

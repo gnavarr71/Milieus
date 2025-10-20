@@ -3,8 +3,9 @@ import { Header } from './components/Header';
 import { ImageUploader } from './components/ImageUploader';
 import { ResultDisplay } from './components/ResultDisplay';
 import { ImageModal } from './components/ImageModal';
+import { HistoryPanel } from './components/HistoryPanel';
 import { SparklesIcon } from './components/icons/SparklesIcon';
-import { generateImageFromPrompt, upscaleImage, modifyImage, adjustImageLighting } from './services/geminiService';
+import { generateImageFromPrompt, upscaleImage, modifyImage, adjustImageLevels } from './services/geminiService';
 import type { UploadedFile } from './types';
 import { handleDownload } from './utils/fileUtils';
 
@@ -45,7 +46,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isUpscaling, setIsUpscaling] = useState<boolean>(false);
   const [isModifying, setIsModifying] = useState<boolean>(false);
-  const [isAdjustingLight, setIsAdjustingLight] = useState<boolean>(false);
+  const [isAdjustingLevels, setIsAdjustingLevels] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   // State for the variant image generation
@@ -54,11 +55,19 @@ export default function App() {
   const [isVariantLoading, setIsVariantLoading] = useState<boolean>(false);
   const [isVariantUpscaling, setIsVariantUpscaling] = useState<boolean>(false);
   const [isVariantModifying, setIsVariantModifying] = useState<boolean>(false);
-  const [isVariantAdjustingLight, setIsVariantAdjustingLight] = useState<boolean>(false);
+  const [isVariantAdjustingLevels, setIsVariantAdjustingLevels] = useState<boolean>(false);
   const [variantError, setVariantError] = useState<string | null>(null);
 
   // State for the image zoom modal
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+
+  // State for generation history
+  const [history, setHistory] = useState<string[]>([]);
+
+  const addImagesToHistory = useCallback((images: string[]) => {
+    // Use a Set to ensure uniqueness and add new images to the front
+    setHistory(prevHistory => [...new Set([...images, ...prevHistory])]);
+  }, []);
 
   const handleImageUpload = (file: UploadedFile | null) => {
     setUploadedFile(file);
@@ -100,6 +109,7 @@ export default function App() {
         referenceFile ?? undefined
       );
       setGeneratedImage(result);
+      addImagesToHistory([result]);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -107,7 +117,7 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [uploadedFile, prompt, referenceFile]);
+  }, [uploadedFile, prompt, referenceFile, addImagesToHistory]);
   
   const handleGenerateVariantClick = useCallback(async () => {
     if (!variantFile) {
@@ -136,11 +146,12 @@ export default function App() {
       const result = await generateImageFromPrompt(
         variantFile.base64,
         variantFile.type,
-        '', // No additional text prompt, the visual reference is key
+        prompt, // Pass original prompt for context
         referenceForVariant,
         true // Indicate this is a variant generation
       );
       setVariantGeneratedImage(result);
+      addImagesToHistory([result]);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -148,7 +159,7 @@ export default function App() {
     } finally {
       setIsVariantLoading(false);
     }
-  }, [variantFile, generatedImage]);
+  }, [variantFile, generatedImage, prompt, addImagesToHistory]);
 
   const handleUpscaleClick = useCallback(async () => {
     if (!generatedImage) {
@@ -205,96 +216,104 @@ export default function App() {
     }
 
     setIsModifying(true);
+    if (variantGeneratedImage) {
+      setIsVariantModifying(true);
+      setVariantError(null);
+    }
     setError(null);
 
     try {
       const mimeType = generatedImage.substring(generatedImage.indexOf(':') + 1, generatedImage.indexOf(';'));
       const base64Data = generatedImage.split(',')[1];
       
-      const result = await modifyImage(base64Data, mimeType, modificationPrompt);
-      setGeneratedImage(result); // Replace the current image with the modified one
+      const modifyPromises: Promise<string>[] = [modifyImage(base64Data, mimeType, modificationPrompt)];
+
+      if (variantGeneratedImage) {
+        const variantMimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
+        const variantBase64Data = variantGeneratedImage.split(',')[1];
+        modifyPromises.push(modifyImage(variantBase64Data, variantMimeType, modificationPrompt));
+      }
+      
+      const results = await Promise.all(modifyPromises);
+      
+      setGeneratedImage(results[0]);
+      if (results.length > 1) {
+        setVariantGeneratedImage(results[1]);
+      }
+      addImagesToHistory(results);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
       setError(`Modification failed. ${errorMessage}`);
+      if (variantGeneratedImage) {
+        setVariantError(`Variant modification failed. ${errorMessage}`);
+      }
     } finally {
       setIsModifying(false);
+      if (variantGeneratedImage) {
+        setIsVariantModifying(false);
+      }
     }
-  }, [generatedImage]);
+  }, [generatedImage, variantGeneratedImage, addImagesToHistory]);
 
-  const handleVariantModifyClick = useCallback(async (modificationPrompt: string) => {
-    if (!variantGeneratedImage || !modificationPrompt.trim()) {
-      setVariantError('No variant image available to modify or prompt is empty.');
-      return;
-    }
-
-    setIsVariantModifying(true);
-    setVariantError(null);
-
-    try {
-      const mimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
-      const base64Data = variantGeneratedImage.split(',')[1];
-      
-      const result = await modifyImage(base64Data, mimeType, modificationPrompt);
-      setVariantGeneratedImage(result); // Replace the current variant image
-    } catch (e) {
-      console.error(e);
-      const errorMessage = getFriendlyErrorMessage(e);
-      setVariantError(`Variant modification failed. ${errorMessage}`);
-    } finally {
-      setIsVariantModifying(false);
-    }
-  }, [variantGeneratedImage]);
-
-  const handleAdjustLightClick = useCallback(async (level: number) => {
+  const handleAdjustLevelsClick = useCallback(async (shadows: number, highlights: number) => {
     if (!generatedImage) {
       setError('No image available to adjust.');
       return;
     }
 
-    setIsAdjustingLight(true);
+    setIsAdjustingLevels(true);
+    if (variantGeneratedImage) {
+      setIsVariantAdjustingLevels(true);
+      setVariantError(null);
+    }
     setError(null);
 
     try {
       const mimeType = generatedImage.substring(generatedImage.indexOf(':') + 1, generatedImage.indexOf(';'));
       const base64Data = generatedImage.split(',')[1];
       
-      const result = await adjustImageLighting(base64Data, mimeType, level);
-      setGeneratedImage(result); // Replace the current image
+      const adjustPromises: Promise<string>[] = [adjustImageLevels(base64Data, mimeType, shadows, highlights)];
+
+      if (variantGeneratedImage) {
+        const variantMimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
+        const variantBase64Data = variantGeneratedImage.split(',')[1];
+        adjustPromises.push(adjustImageLevels(variantBase64Data, variantMimeType, shadows, highlights));
+      }
+
+      const results = await Promise.all(adjustPromises);
+      
+      setGeneratedImage(results[0]);
+      if (results.length > 1) {
+        setVariantGeneratedImage(results[1]);
+      }
+      addImagesToHistory(results);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
       setError(`Lighting adjustment failed. ${errorMessage}`);
+      if (variantGeneratedImage) {
+        setVariantError(`Variant lighting adjustment failed. ${errorMessage}`);
+      }
     } finally {
-      setIsAdjustingLight(false);
+      setIsAdjustingLevels(false);
+      if (variantGeneratedImage) {
+        setIsVariantAdjustingLevels(false);
+      }
     }
-  }, [generatedImage]);
+  }, [generatedImage, variantGeneratedImage, addImagesToHistory]);
 
-  const handleVariantAdjustLightClick = useCallback(async (level: number) => {
-    if (!variantGeneratedImage) {
-      setVariantError('No variant image available to adjust.');
-      return;
-    }
+  const handleSelectHistoryItem = (imageUrl: string) => {
+    if (imageUrl === generatedImage) return;
 
-    setIsVariantAdjustingLight(true);
+    setGeneratedImage(imageUrl);
+    setError(null);
+    setVariantFile(null);
+    setVariantGeneratedImage(null);
     setVariantError(null);
+  };
 
-    try {
-      const mimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
-      const base64Data = variantGeneratedImage.split(',')[1];
-      
-      const result = await adjustImageLighting(base64Data, mimeType, level);
-      setVariantGeneratedImage(result); // Replace the current variant image
-    } catch (e) {
-      console.error(e);
-      const errorMessage = getFriendlyErrorMessage(e);
-      setVariantError(`Variant lighting adjustment failed. ${errorMessage}`);
-    } finally {
-      setIsVariantAdjustingLight(false);
-    }
-  }, [variantGeneratedImage]);
-
-  const isAnyActionInProgress = isLoading || isUpscaling || isVariantLoading || isVariantUpscaling || isModifying || isVariantModifying || isAdjustingLight || isVariantAdjustingLight;
+  const isAnyActionInProgress = isLoading || isUpscaling || isVariantLoading || isVariantUpscaling || isModifying || isVariantModifying || isAdjustingLevels || isVariantAdjustingLevels;
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-800 antialiased dark:bg-gray-900 dark:text-gray-200">
@@ -367,12 +386,12 @@ e.g., una acogedora sala de estar soleada... (Spanish)`}
                 isLoading={isLoading}
                 isUpscaling={isUpscaling}
                 isModifying={isModifying}
-                isAdjustingLight={isAdjustingLight}
+                isAdjustingLight={isAdjustingLevels}
                 error={error}
                 generatedImage={generatedImage}
                 onUpscale={handleUpscaleClick}
                 onModify={handleModifyClick}
-                onAdjustLight={handleAdjustLightClick}
+                onAdjustLight={handleAdjustLevelsClick}
                 onImageClick={setZoomedImage}
              />
              {generatedImage && !error && (
@@ -416,19 +435,23 @@ e.g., una acogedora sala de estar soleada... (Spanish)`}
                             isLoading={isVariantLoading}
                             isUpscaling={isVariantUpscaling}
                             isModifying={isVariantModifying}
-                            isAdjustingLight={isVariantAdjustingLight}
+                            isAdjustingLight={isVariantAdjustingLevels}
                             error={variantError}
                             generatedImage={variantGeneratedImage}
                             onUpscale={handleVariantUpscaleClick}
-                            onModify={handleVariantModifyClick}
-                            onAdjustLight={handleVariantAdjustLightClick}
                             onImageClick={setZoomedImage}
+                            showModificationControls={false}
                           />
                        </div>
                      </div>
                   )}
                 </>
              )}
+             <HistoryPanel
+                history={history}
+                activeItem={generatedImage}
+                onSelectItem={handleSelectHistoryItem}
+             />
           </div>
         </div>
       </main>
