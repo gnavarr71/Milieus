@@ -3,6 +3,8 @@ import { ImageIcon } from './icons/ImageIcon';
 import { ZoomInIcon } from './icons/ZoomInIcon';
 import { SparklesIcon } from './icons/SparklesIcon';
 import { SunIcon } from './icons/SunIcon';
+import { DownloadIcon } from './icons/DownloadIcon';
+import { UpscaleIcon } from './icons/UpscaleIcon';
 
 interface ResultDisplayProps {
   isLoading: boolean;
@@ -12,6 +14,7 @@ interface ResultDisplayProps {
   error: string | null;
   generatedImage: string | null;
   onUpscale: () => void;
+  onDownload: () => void;
   onModify?: (prompt: string) => void;
   onAdjustLight?: (shadows: number, highlights: number) => void;
   onImageClick: (imageUrl: string) => void;
@@ -36,7 +39,7 @@ const UpscalingSpinner = () => (
         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
       </svg>
       <p className="text-lg font-medium text-gray-600 dark:text-gray-400">Enhancing resolution...</p>
-       <p className="text-sm text-center text-gray-500 dark:text-gray-400">Upscaling to 2048x2048. Your download will start automatically.</p>
+       <p className="text-sm text-center text-gray-500 dark:text-gray-400">Upscaling to 2048x2048. The image will update in place.</p>
     </div>
 );
 
@@ -80,10 +83,11 @@ const ErrorDisplay = ({ message }: { message: string }) => (
     </div>
 );
 
-export function ResultDisplay({ isLoading, isUpscaling, isModifying, isAdjustingLight, error, generatedImage, onUpscale, onModify, onAdjustLight, onImageClick, showModificationControls = true }: ResultDisplayProps) {
+export function ResultDisplay({ isLoading, isUpscaling, isModifying, isAdjustingLight, error, generatedImage, onUpscale, onDownload, onModify, onAdjustLight, onImageClick, showModificationControls = true }: ResultDisplayProps) {
   const [modificationPrompt, setModificationPrompt] = useState('');
   const [shadowsLevel, setShadowsLevel] = useState(0);
   const [highlightsLevel, setHighlightsLevel] = useState(0);
+  const [resolution, setResolution] = useState<string | null>(null);
   
   const anyLoading = isLoading || isUpscaling || isModifying || isAdjustingLight;
 
@@ -92,6 +96,21 @@ export function ResultDisplay({ isLoading, isUpscaling, isModifying, isAdjusting
     setShadowsLevel(0);
     setHighlightsLevel(0);
     setModificationPrompt('');
+  }, [generatedImage]);
+
+  useEffect(() => {
+    if (generatedImage) {
+      const img = new Image();
+      img.onload = () => {
+        setResolution(`${img.naturalWidth} x ${img.naturalHeight}`);
+      };
+      img.onerror = () => {
+        setResolution(null);
+      };
+      img.src = generatedImage;
+    } else {
+      setResolution(null);
+    }
   }, [generatedImage]);
 
   return (
@@ -112,8 +131,13 @@ export function ResultDisplay({ isLoading, isUpscaling, isModifying, isAdjusting
               <ZoomInIcon className="h-16 w-16 text-white" />
             </div>
           </div>
-           <div className="mt-2 w-full max-w-md space-y-4">
-              <div className="mx-auto w-full max-w-xs">
+           {resolution && (
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Resolution: {resolution} pixels
+            </p>
+           )}
+           <div className="w-full max-w-md space-y-4">
+              <div className="grid w-full grid-cols-2 gap-2">
                 <button
                   onClick={onUpscale}
                   disabled={anyLoading}
@@ -125,16 +149,22 @@ export function ResultDisplay({ isLoading, isUpscaling, isModifying, isAdjusting
                         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Upscaling & Downloading...
+                      Upscaling...
                     </>
                   ) : (
                     <>
-                      <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 transition-transform group-hover:scale-110" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75l3 3m0 0l3-3m-3 3v-7.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      Upscale & Download PNG
+                      <UpscaleIcon className="h-4 w-4 transition-transform group-hover:scale-110" />
+                      Upscale (2048px)
                     </>
                   )}
+                </button>
+                <button
+                  onClick={onDownload}
+                  disabled={anyLoading}
+                  className="group flex w-full items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-2 text-sm font-semibold text-white shadow-lg transition-all hover:bg-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-teal-400 dark:focus:ring-offset-gray-900"
+                >
+                  <DownloadIcon className="h-4 w-4 transition-transform group-hover:scale-110" />
+                  Download PNG
                 </button>
               </div>
 

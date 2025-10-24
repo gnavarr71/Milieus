@@ -1,3 +1,4 @@
+
 import React, { useState, useCallback, useEffect } from 'react';
 import { Header } from './components/Header';
 import { ImageUploader } from './components/ImageUploader';
@@ -175,7 +176,8 @@ export default function App() {
       const base64Data = generatedImage.split(',')[1];
       
       const result = await upscaleImage(base64Data, mimeType);
-      handleDownload(result, 'png'); // Directly download as PNG for high quality
+      setGeneratedImage(result);
+      addImagesToHistory([result]);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -183,6 +185,14 @@ export default function App() {
     } finally {
       setIsUpscaling(false);
     }
+  }, [generatedImage, addImagesToHistory]);
+
+  const handleDownloadClick = useCallback(() => {
+    if (!generatedImage) {
+      setError('No image available to download.');
+      return;
+    }
+    handleDownload(generatedImage, 'png');
   }, [generatedImage]);
 
   const handleVariantUpscaleClick = useCallback(async () => {
@@ -199,7 +209,8 @@ export default function App() {
       const base64Data = variantGeneratedImage.split(',')[1];
       
       const result = await upscaleImage(base64Data, mimeType);
-      handleDownload(result, 'png'); // Directly download as PNG for high quality
+      setVariantGeneratedImage(result);
+      addImagesToHistory([result]);
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -207,6 +218,14 @@ export default function App() {
     } finally {
       setIsVariantUpscaling(false);
     }
+  }, [variantGeneratedImage, addImagesToHistory]);
+
+  const handleVariantDownloadClick = useCallback(() => {
+    if (!variantGeneratedImage) {
+        setVariantError('No variant image available to download.');
+        return;
+    }
+    handleDownload(variantGeneratedImage, 'png');
   }, [variantGeneratedImage]);
 
   const handleModifyClick = useCallback(async (modificationPrompt: string) => {
@@ -216,31 +235,35 @@ export default function App() {
     }
 
     setIsModifying(true);
+    setError(null);
     if (variantGeneratedImage) {
       setIsVariantModifying(true);
       setVariantError(null);
     }
-    setError(null);
 
     try {
       const mimeType = generatedImage.substring(generatedImage.indexOf(':') + 1, generatedImage.indexOf(';'));
       const base64Data = generatedImage.split(',')[1];
       
-      const modifyPromises: Promise<string>[] = [modifyImage(base64Data, mimeType, modificationPrompt)];
+      // Process sequentially to avoid rate limiting
+      const newMainImage = await modifyImage(base64Data, mimeType, modificationPrompt);
 
+      let newVariantImage = null;
       if (variantGeneratedImage) {
         const variantMimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
         const variantBase64Data = variantGeneratedImage.split(',')[1];
-        modifyPromises.push(modifyImage(variantBase64Data, variantMimeType, modificationPrompt));
+        newVariantImage = await modifyImage(variantBase64Data, variantMimeType, modificationPrompt);
       }
       
-      const results = await Promise.all(modifyPromises);
-      
-      setGeneratedImage(results[0]);
-      if (results.length > 1) {
-        setVariantGeneratedImage(results[1]);
+      // Update state after all promises are resolved
+      setGeneratedImage(newMainImage);
+      const imagesForHistory = [newMainImage];
+      if (newVariantImage) {
+        setVariantGeneratedImage(newVariantImage);
+        imagesForHistory.push(newVariantImage);
       }
-      addImagesToHistory(results);
+      addImagesToHistory(imagesForHistory);
+
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -263,31 +286,35 @@ export default function App() {
     }
 
     setIsAdjustingLevels(true);
+    setError(null);
     if (variantGeneratedImage) {
       setIsVariantAdjustingLevels(true);
       setVariantError(null);
     }
-    setError(null);
 
     try {
       const mimeType = generatedImage.substring(generatedImage.indexOf(':') + 1, generatedImage.indexOf(';'));
       const base64Data = generatedImage.split(',')[1];
       
-      const adjustPromises: Promise<string>[] = [adjustImageLevels(base64Data, mimeType, shadows, highlights)];
+      // Process sequentially to avoid rate limiting
+      const newMainImage = await adjustImageLevels(base64Data, mimeType, shadows, highlights);
 
+      let newVariantImage = null;
       if (variantGeneratedImage) {
         const variantMimeType = variantGeneratedImage.substring(variantGeneratedImage.indexOf(':') + 1, variantGeneratedImage.indexOf(';'));
         const variantBase64Data = variantGeneratedImage.split(',')[1];
-        adjustPromises.push(adjustImageLevels(variantBase64Data, variantMimeType, shadows, highlights));
+        newVariantImage = await adjustImageLevels(variantBase64Data, variantMimeType, shadows, highlights);
       }
 
-      const results = await Promise.all(adjustPromises);
-      
-      setGeneratedImage(results[0]);
-      if (results.length > 1) {
-        setVariantGeneratedImage(results[1]);
+      // Update state after all promises are resolved
+      setGeneratedImage(newMainImage);
+      const imagesForHistory = [newMainImage];
+      if (newVariantImage) {
+        setVariantGeneratedImage(newVariantImage);
+        imagesForHistory.push(newVariantImage);
       }
-      addImagesToHistory(results);
+      addImagesToHistory(imagesForHistory);
+
     } catch (e) {
       console.error(e);
       const errorMessage = getFriendlyErrorMessage(e);
@@ -316,9 +343,9 @@ export default function App() {
   const isAnyActionInProgress = isLoading || isUpscaling || isVariantLoading || isVariantUpscaling || isModifying || isVariantModifying || isAdjustingLevels || isVariantAdjustingLevels;
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-800 antialiased dark:bg-gray-900 dark:text-gray-200">
+    <div className="flex min-h-screen flex-col bg-gray-50 text-gray-800 antialiased dark:bg-gray-900 dark:text-gray-200">
       <Header />
-      <main className="container mx-auto px-4 py-8">
+      <main className="container mx-auto flex-grow px-4 py-8">
         {zoomedImage && <ImageModal imageUrl={zoomedImage} onClose={() => setZoomedImage(null)} />}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
           {/* Left Column: Inputs */}
@@ -390,6 +417,7 @@ e.g., una acogedora sala de estar soleada... (Spanish)`}
                 error={error}
                 generatedImage={generatedImage}
                 onUpscale={handleUpscaleClick}
+                onDownload={handleDownloadClick}
                 onModify={handleModifyClick}
                 onAdjustLight={handleAdjustLevelsClick}
                 onImageClick={setZoomedImage}
@@ -439,6 +467,7 @@ e.g., una acogedora sala de estar soleada... (Spanish)`}
                             error={variantError}
                             generatedImage={variantGeneratedImage}
                             onUpscale={handleVariantUpscaleClick}
+                            onDownload={handleVariantDownloadClick}
                             onImageClick={setZoomedImage}
                             showModificationControls={false}
                           />

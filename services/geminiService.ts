@@ -1,3 +1,4 @@
+
 import { GoogleGenAI, Modality } from "@google/genai";
 
 const API_KEY = process.env.API_KEY;
@@ -16,57 +17,68 @@ export async function generateImageFromPrompt(
   isVariantGeneration?: boolean
 ): Promise<string> {
   try {
-    const parts: ({ inlineData: { data: string, mimeType: string } } | { text: string })[] = [
-      { // Furniture image is always first
-        inlineData: {
-          data: base64ImageData,
-          mimeType: mimeType,
-        },
+    const furnitureImagePart = {
+      inlineData: {
+        data: base64ImageData,
+        mimeType: mimeType,
       },
-    ];
+    };
 
-    let instruction = 'The user prompt may be in English, German, or Spanish. Interpret it accurately to generate the scene. The final output image must have a 1:1 aspect ratio. ';
+    const parts: ({ inlineData: { data: string; mimeType: string } } | { text: string })[] = [];
+    let instruction = '';
 
     if (referenceImage) {
-      parts.push({
+      const referenceImagePart = {
         inlineData: {
           data: referenceImage.base64,
           mimeType: referenceImage.type,
         },
-      });
-      
+      };
+
       if (isVariantGeneration) {
-        instruction += `TASK: Replace furniture in a scene.
-You are given two images and an optional text description.
-- The FIRST image contains the NEW furniture to be placed.
-- The SECOND image is the existing scene which contains the OLD furniture.
-- The text prompt, if provided, describes the original scene.
+        // For variant generation, the scene is the primary input and the furniture is the object to place.
+        // It's more of an "edit" operation. So, scene first, then new furniture.
+        parts.push(referenceImagePart);
+        parts.push(furnitureImagePart);
 
-Your goal is to replace the OLD furniture in the SECOND image with the NEW furniture from the FIRST image, while keeping the rest of the scene IDENTICAL.
-
-Follow these instructions with extreme precision:
-1.  **Preserve the Scene:** The background, lighting, camera angle, and all other objects in the SECOND image must remain COMPLETELY UNCHANGED in the final output. This is the most important rule.
-2.  **Identify and Replace:** Identify the main piece of furniture in the SECOND image (the OLD furniture). Remove it, and place the NEW furniture from the FIRST image in the exact same position, scale, and perspective.
-3.  **Integrate Seamlessly:** The lighting and shadows on the NEW furniture must be adjusted to perfectly match the lighting of the scene in the SECOND image, making it look photorealistic.
-4.  **Maintain Furniture Integrity:** The NEW furniture's appearance, color, texture, proportions, and construction details from the FIRST image must be preserved perfectly. DO NOT distort, stretch, or alter its measurements.`;
-
-        if (textPrompt) {
-          instruction += `\nFor context, the original scene was described as: "${textPrompt}". Use this description to help you understand the scene you must preserve from the SECOND image.`;
-        }
+        instruction = `Task: Replace furniture in a scene.
+Inputs: First image (existing scene with old furniture), Second image (new furniture).
+Instruction:
+1.  Identify the main furniture in the first image (the scene).
+2.  Replace it with the new furniture from the second image.
+3.  The scene's background, lighting, camera angle, and all other objects must remain unchanged.
+4.  Place the new furniture in the exact same position, scale, and perspective as the old furniture.
+5.  The new furniture's appearance from the second image must be perfectly preserved.
+6.  Adjust lighting and shadows on the new furniture to seamlessly match the scene.
+7.  For context, the original scene was described as: "${textPrompt}".`;
       } else {
-        // General instruction for using a reference image for style.
-        instruction += `Using the second image as a reference for the environment, style, and lighting, place the furniture from the first image into that scene. **CRITICAL:** It is imperative to maintain the furniture's original structure, construction details, materials, proportions, measurements, and perspective with absolute accuracy. DO NOT alter, distort, or stretch the furniture itself. The final image must be a photorealistic and precise representation of the product in the new setting.`;
+        // For initial generation, the furniture is the primary object.
+        // So, furniture first, then reference scene.
+        parts.push(furnitureImagePart);
+        parts.push(referenceImagePart);
+        
+        const textPromptLine = textPrompt ? `4. Consider the user's text prompt for additional details: "${textPrompt}".\n` : '';
+        const finalRuleNumber = textPrompt ? 5 : 4;
+
+        instruction = `Task: Place furniture from the first image into a new scene inspired by the second image.
+Inputs: First image (furniture), Second image (reference scene).
+Instruction:
+1.  Preserve the furniture's exact appearance, angle, and perspective from the first image.
+2.  Create a new scene inspired by the style, lighting, and environment of the second (reference) image.
+3.  Integrate the furniture into the new scene, adjusting only its lighting and shadows to match the environment for a photorealistic result.
+${textPromptLine}${finalRuleNumber}. The final output image must be a square (1:1 aspect ratio). Use generative fill to create the scene around the furniture if needed, without distorting the furniture itself.`;
       }
     } else {
-      // Instruction for when there is only a text prompt
-      instruction += `Place the furniture from the provided image into a new scene described as follows: "${textPrompt}". **CRITICAL:** It is imperative to maintain the original furniture's structure, construction details, materials, proportions, measurements, and perspective with absolute accuracy. DO NOT alter, distort, or stretch the furniture itself. The lighting on the furniture should match the new scene. The final image must be a photorealistic and precise representation of the product in the new setting.`;
+      parts.push(furnitureImagePart);
+      instruction = `Task: Place furniture from an image into a new scene.
+Input: An image of a piece of furniture.
+Instruction:
+1.  Preserve the furniture's exact appearance, angle, and perspective from the input image.
+2.  Create a new background scene based on the user's description: "${textPrompt}".
+3.  Integrate the furniture into the new scene, adjusting only its lighting and shadows to match the environment for a photorealistic result.
+4.  The final output image must be a square (1:1 aspect ratio). Use generative fill to create the scene around the furniture if needed, without distorting the furniture itself.`;
     }
     
-    // Add user's text prompt if it exists and there's a reference image, to refine the result.
-    if (textPrompt && referenceImage && !isVariantGeneration) {
-        instruction += ` Pay attention to the following user instructions for modifications or additions: "${textPrompt}".`;
-    }
-
     // Add the instruction text part
     parts.push({ text: instruction });
 
@@ -115,14 +127,12 @@ export async function upscaleImage(
   mimeType: string
 ): Promise<string> {
   try {
-    const instruction = `**CRITICAL TASK:** UPSCALE IMAGE 2X.
-**INPUT:** Provided image (assume 1024x1024).
-**OUTPUT REQUIREMENTS:**
-1. **RESOLUTION:** 2048x2048 pixels. This is a strict requirement.
-2. **CONTENT:** Identical to the input image. DO NOT add, remove, or modify any objects, characters, or scenery.
-3. **STYLE & COLOR:** Identical to the input image. Preserve all colors, lighting, shadows, and overall aesthetic.
-4. **DETAIL ENHANCEMENT:** Increase detail and sharpness so the image is crisp at 2048x2048. Do not introduce new textures; enhance existing ones.
-**ACTION:** Generate the upscaled image.`;
+    const instruction = `Upscale the provided image to a high resolution of 2048x2048 pixels.
+Critical instructions:
+1.  The output must be exactly 2048x2048 pixels.
+2.  Do not add, remove, or change any content or objects in the image. The composition must be identical.
+3.  Enhance existing details, sharpen edges, and refine textures. Preserve the original color palette and lighting.
+4.  Output only the final, upscaled image.`;
 
     const parts = [
       {
@@ -177,7 +187,11 @@ export async function modifyImage(
   modificationPrompt: string,
 ): Promise<string> {
   try {
-    const instruction = `The user's request for changes may be in English, German, or Spanish. Please interpret it accurately. Given the provided image, apply the following changes as described: "${modificationPrompt}". **CRITICAL:** Preserve the overall composition, style, and original furniture of the image. When making modifications, ensure the furniture's core structure, construction details, materials, and measurements remain completely unchanged. DO NOT distort the furniture. For example, if asked to "add a vase on the table", add the vase without altering the table itself. Implement the requested modifications accurately. The final output image must maintain the original 1:1 aspect ratio.`;
+    const instruction = `Task: Modify the provided image based on the user's request: "${modificationPrompt}".
+Critical instructions:
+1.  The main piece of furniture in the scene is a product. Its appearance, shape, angle, and details must NOT be changed.
+2.  Apply the requested changes ONLY to the surrounding scene or by adding/removing other objects.
+3.  The final output must be photorealistic and maintain the original 1:1 aspect ratio.`;
 
     const parts = [
       {
@@ -264,7 +278,9 @@ export async function adjustImageLevels(
     
     const adjustmentDescription = instructions.join(' and ');
     
-    const instruction = `Your task is to adjust the lighting of the provided image to ${adjustmentDescription}. Do not alter the content, composition, colors, or style in any other way. Only modify the shadows and highlights to match the request, ensuring the result looks natural and photorealistic. The final output image must maintain the original 1:1 aspect ratio.`;
+    const instruction = `Task: Adjust the lighting of the provided image.
+Instruction: ${adjustmentDescription}.
+Do not alter the content, composition, colors, or style in any other way. Only modify shadows and highlights as requested. The result must look natural and maintain the original 1:1 aspect ratio.`;
 
     const parts = [
       {
